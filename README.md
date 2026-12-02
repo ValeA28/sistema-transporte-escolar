@@ -1,6 +1,12 @@
 # Sistema de Gestión de Transporte Escolar
 
-## 1. Descripción del proyecto
+Trabajo final integrador de **Bases de Datos III** (Universidad Champagnat).
+
+---
+
+## 1. Presentación
+
+### Contexto
 
 El proyecto consiste en el diseño de un sistema de gestión para un servicio de transporte escolar. El sistema busca centralizar la información básica de alumnos, responsables, conductores, vehículos, horarios y pagos.
 
@@ -20,31 +26,79 @@ El sistema permitirá:
 6. Registrar y consultar pagos.
 7. Consultar información general del servicio, como alumnos activos, responsables, pagos pendientes, conductores y vehículos disponibles.
 
+### Justificación del enfoque NoSQL
+
+Un modelo orientado a documentos es adecuado para este sistema por cuatro motivos:
+
+- **Los datos se consultan juntos.** El horario, las personas autorizadas y las direcciones de un alumno se leen con él. Guardarlos dentro de su documento permite obtenerlos en una sola lectura, sin uniones entre tablas.
+- **La estructura no es idéntica entre registros.** Una alumna tiene domicilios de ida y vuelta distintos según el día, y los pagos pendientes no tienen fecha ni método de pago. En MongoDB cada documento tiene sólo los campos que le corresponden, sin columnas vacías ni cambios de esquema.
+- **Las relaciones son simples.** Hay pocas relaciones (responsable → alumnos → pagos) y se resuelven con referencias, sin consultas relacionales complejas.
+- **Disponibilidad.** MongoDB incluye Replica Set, que permite tolerar la caída de un nodo con elección automática de un nuevo PRIMARY (Sección 7).
+
+### Tecnologías
+
+- MongoDB 8.3 (base de datos orientada a documentos) con Replica Set de 3 nodos.
+- MongoDB Shell (`mongosh`) para las consultas.
+- Node.js y el driver oficial `mongodb` para los scripts.
+- Windows + PowerShell.
+
+### Estructura del repositorio
+
+```text
+.
+├── README.md                  Informe técnico (este documento)
+├── package.json               Dependencias de Node.js
+├── .gitignore                 Excluye keyfile, node_modules y datos de los nodos
+├── config/
+│   └── mongod.conf            Configuración de los nodos (sin contraseñas)
+├── scripts/
+│   ├── data/                  Un JSON de datos de ejemplo por colección
+│   │   ├── alumnos.json
+│   │   ├── conductores.json
+│   │   ├── pagos.json
+│   │   ├── responsables.json
+│   │   └── vehiculos.json
+│   ├── sembrado.js            Carga los JSON en la base
+│   ├── consultas.js           Consultas MQL (lectura y escritura)
+│   ├── failover.js            Inserción continua para la prueba de failover
+│   └── transacciones.js       Transacción ACID (exitosa y fallida)
+└── docs/img/                  Capturas usadas en este informe
+```
+
+> Los datos de ejemplo son inventados. El script de inserción continua de la consigna (`insercion-continua.js`) corresponde en este proyecto a `scripts/failover.js`, y `transaccion.js` corresponde a `scripts/transacciones.js`.
+
 ---
 
-# 2. Modelo conceptual orientado a documentos
+## 2. Modelo de datos
 
-Para el diseño de la base de datos se propone utilizar MongoDB, un sistema de gestión de bases de datos NoSQL orientado a documentos.
+Se utiliza la base `sistema-transporte-escolar` con cinco colecciones: `responsables`, `alumnos`, `conductores`, `vehiculos` y `pagos`. La información relacionada con los horarios se almacena dentro de los documentos de los alumnos, debido a que corresponde directamente al servicio que recibe cada alumno y se espera que sea consultada junto con sus datos.
 
-Las principales colecciones propuestas son:
+Cada colección tiene al menos 10 documentos de ejemplo (en `scripts/data/`):
 
-* `responsables`
-* `alumnos`
-* `conductores`
-* `vehiculos`
-* `pagos`
+| Colección | Documentos |
+|---|---|
+| `responsables` | 18 |
+| `alumnos` | 10 |
+| `conductores` | 10 |
+| `vehiculos` | 11 |
+| `pagos` | 10 |
 
-La información relacionada con los horarios se almacenará dentro de los documentos de los alumnos, debido a que corresponde directamente al servicio que recibe cada alumno y se espera que sea consultada junto con sus datos.
-
----
-
-## Colección `responsables`
+### Colección `responsables`
 
 La colección `responsables` almacenará la información de los padres, madres, tutores u otras personas responsables que utilizan el sistema.
 
 El responsable será el usuario que tendrá una cuenta en el sistema, podrá iniciar sesión y será quien dé de alta a los alumnos que estén bajo su responsabilidad.
 
-### Ejemplo de documento
+**Esquema:**
+
+| Campo | Tipo | Qué guarda |
+|---|---|---|
+| `_id` | texto | Código del responsable |
+| `nombre`, `apellido`, `dni`, `telefono`, `email` | texto | Datos personales y de contacto |
+| `direccion` | objeto | `calle`, `numero` y `localidad` (embebido) |
+| `estado` | texto | Si el responsable está activo |
+
+**Ejemplo de documento:**
 
 ```json
 {
@@ -65,15 +119,27 @@ El responsable será el usuario que tendrá una cuenta en el sistema, podrá ini
 
 La información de la dirección se encuentra embebida dentro del documento del responsable, ya que forma parte de sus datos personales y normalmente será consultada junto con el resto de su información.
 
----
-
-## Colección `alumnos`
+### Colección `alumnos`
 
 La colección `alumnos` almacenará la información de los niños que utilizan el servicio de transporte escolar.
 
 Los alumnos no tendrán una cuenta propia en el sistema. Serán dados de alta por un responsable desde su propia cuenta.
 
-### Ejemplo de documento
+**Esquema:**
+
+| Campo | Tipo | Qué guarda |
+|---|---|---|
+| `_id` | texto | Código del alumno |
+| `nombre`, `apellido`, `fechaNacimiento` | texto | Datos del alumno |
+| `responsable_id` | texto | Referencia al responsable |
+| `personas_autorizadas` | lista de objetos | Quiénes pueden retirarlo (nombre, apellido, parentesco y teléfono) |
+| `horario` | objeto | `entrada` y `regreso` (embebido) |
+| `estado` | texto | Si el alumno está activo |
+| `observaciones` | texto | *Opcional.* Indicaciones especiales |
+| `direcciones_servicio` | lista de objetos | *Opcional.* Domicilios de ida y vuelta, con los días en que aplican |
+| `pagosRegistrados` | número | *Opcional.* Contador de pagos, que se crea con la transacción de la Sección 8 |
+
+**Ejemplo de documento:**
 
 ```json
 {
@@ -82,6 +148,10 @@ Los alumnos no tendrán una cuenta propia en el sistema. Serán dados de alta po
   "apellido": "Gómez",
   "fechaNacimiento": "2014-05-12",
   "responsable_id": "RES001",
+  "personas_autorizadas": [
+    { "nombre": "Laura", "apellido": "Rodríguez", "parentesco": "Madre", "telefono": "2634551001" },
+    { "nombre": "Javier", "apellido": "Gómez", "parentesco": "Padre", "telefono": "2634551101" }
+  ],
   "horario": {
     "entrada": "07:30",
     "regreso": "13:00"
@@ -92,15 +162,24 @@ Los alumnos no tendrán una cuenta propia en el sistema. Serán dados de alta po
 
 El campo `responsable_id` permite establecer una referencia hacia el responsable correspondiente.
 
+El campo `personas_autorizadas` es un arreglo con las personas que pueden retirar al alumno. Se encuentra embebido porque pertenece a ese alumno y se consulta junto con sus datos.
+
 El horario se encuentra embebido dentro del documento del alumno porque está directamente relacionado con el servicio que recibe ese alumno y normalmente será consultado junto con sus datos.
 
----
-
-## Colección `conductores`
+### Colección `conductores`
 
 La colección `conductores` almacenará los datos de los conductores que prestan el servicio de transporte escolar.
 
-### Ejemplo de documento
+**Esquema:**
+
+| Campo | Tipo | Qué guarda |
+|---|---|---|
+| `_id` | texto | Código del conductor |
+| `nombre`, `apellido`, `dni`, `telefono` | texto | Datos personales |
+| `licencia` | objeto | `numero` y `vencimiento` (embebido) |
+| `estado` | texto | Si está habilitado para prestar el servicio |
+
+**Ejemplo de documento:**
 
 ```json
 {
@@ -121,13 +200,21 @@ Los datos de la licencia se encuentran embebidos porque pertenecen directamente 
 
 El campo `estado` permite indicar si el conductor se encuentra actualmente habilitado para prestar el servicio.
 
----
-
-## Colección `vehiculos`
+### Colección `vehiculos`
 
 La colección `vehiculos` almacenará la información de los vehículos utilizados para prestar el servicio.
 
-### Ejemplo de documento
+**Esquema:**
+
+| Campo | Tipo | Qué guarda |
+|---|---|---|
+| `_id` | texto | Código del vehículo |
+| `marca`, `modelo`, `patente` | texto | Datos del vehículo |
+| `capacidad` | número | Cantidad de asientos |
+| `estado` | texto | Activo, inactivo o dado de baja |
+| `viajesRealizados` | número | *Opcional.* Contador de viajes, que se crea con `$inc` (Sección 6) |
+
+**Ejemplo de documento:**
 
 ```json
 {
@@ -140,17 +227,26 @@ La colección `vehiculos` almacenará la información de los vehículos utilizad
 }
 ```
 
-El campo `estado` permite indicar si el vehículo se encuentra actualmente disponible para formar parte del servicio o si se encuentra inactivo.
+El campo `estado` permite indicar si el vehículo se encuentra actualmente disponible para formar parte del servicio, si se encuentra inactivo o si fue dado de baja.
 
 Los vehículos se mantienen en una colección independiente porque representan elementos que pueden ser administrados y consultados de forma independiente.
 
----
-
-## Colección `pagos`
+### Colección `pagos`
 
 La colección `pagos` almacenará los pagos realizados por los responsables correspondientes al servicio de transporte escolar.
 
-### Ejemplo de documento
+**Esquema:**
+
+| Campo | Tipo | Qué guarda |
+|---|---|---|
+| `_id` | texto | Código del pago |
+| `responsable_id`, `alumno_id` | texto | Referencias al responsable y al alumno |
+| `periodo` | texto | Mes que se paga |
+| `monto` | número | Importe |
+| `fechaPago`, `metodoPago` | texto | *Opcionales.* Sólo están en los pagos ya realizados |
+| `estado` | texto | `Pagado` o `Pendiente` |
+
+**Ejemplo de documento:**
 
 ```json
 {
@@ -169,67 +265,30 @@ Los pagos se almacenan en una colección independiente porque un responsable pue
 
 Los campos `responsable_id` y `alumno_id` funcionan como referencias hacia las colecciones correspondientes.
 
----
+### Variaciones de estructura entre documentos
 
-# 3. Fundamentación de la lógica no relacional
+No todos los documentos de una colección tienen exactamente los mismos campos. Esto es posible porque MongoDB no obliga a un esquema fijo:
 
-Para diseñar la estructura de la base de datos se analizaron las formas en que la aplicación utilizará y consultará la información.
+- **`pagos`:** los pagos con estado `Pendiente` (`PAG004`, `PAG007`, `PAG010`) no tienen `fechaPago` ni `metodoPago`, porque todavía no se pagaron.
+- **`alumnos`:** `ALU003` tiene dos campos que los demás no tienen: `observaciones` y `direcciones_servicio`, un arreglo de objetos con direcciones distintas para la ida y la vuelta (la de vuelta incluye además los `dias` en que aplica, porque esa alumna se deja en otro domicilio los martes y jueves). `ALU007` también tiene `observaciones`. El resto de los alumnos usa sólo una dirección (la del responsable) y no tiene estos campos.
+- **`alumnos` (arreglo `personas_autorizadas`):** la cantidad de elementos varía entre documentos: la mayoría tiene dos personas autorizadas y `ALU009` y `ALU010` tienen una sola, con parentescos distintos (madre, padre, abuelo, abuela, tía).
+- **`vehiculos`:** el campo `viajesRealizados` se agrega recién cuando se registra el primer viaje (se crea con `$inc`, ver Sección 6).
 
-Se decidió utilizar una combinación de **Embedded Documents** y **References**, dependiendo del tipo de información y de la frecuencia con la que será consultada junto con el documento principal.
+### Anidar o referenciar: decisiones de modelado
 
-## Embedded Documents
+| Dato | Decisión | Justificación |
+|---|---|---|
+| **Dirección** del responsable | Anidado en `responsables` | Son datos personales de ese responsable y se consultan junto con el resto de su información. |
+| **Horario** del alumno | Anidado en `alumnos` | Corresponde al servicio que recibe ese alumno y se necesita al mismo tiempo que sus datos. |
+| **Personas autorizadas** y **direcciones de servicio** del alumno | Anidados en `alumnos` (arreglos) | Son pocas, sólo tienen sentido dentro de ese alumno y se pueden buscar con operadores como `$elemMatch`. |
+| **Licencia** del conductor | Anidada en `conductores` | Pertenece al conductor y se consulta con él, por ejemplo para controlar si está habilitado. |
+| **Responsable** de cada alumno | Referencia (`responsable_id`) | Un responsable puede tener varios alumnos: con la referencia sus datos existen una sola vez y no hay que repetirlos ni actualizarlos en varios lugares. |
+| **Pagos** | **Referencia**: colección propia que apunta al alumno y al responsable con `alumno_id` y `responsable_id` | Un alumno acumula un pago por período. Si estuvieran anidados en su documento, éste crecería sin límite. Al referenciarlos, cada pago es independiente y el historial se consulta sin tocar al alumno. |
+| **Vehículos** | **Colección independiente** (no se anida ni se referencia desde otra colección) | Es una entidad con vida propia: su disponibilidad y su estado no dependen de un alumno ni de un conductor, y se administran por separado. |
 
-Los documentos embebidos se utilizarán para información que pertenece directamente a una entidad y que normalmente será consultada junto con ella.
+**Criterio general:** lo que pertenece a una sola entidad y se lee junto con ella se anida; lo que se relaciona con varios documentos o puede crecer sin límite se referencia.
 
-Por ejemplo, la dirección del responsable se encuentra dentro del documento `responsables`:
-
-```json
-"direccion": {
-  "calle": "San Martín",
-  "numero": 123,
-  "localidad": "San Martín"
-}
-```
-
-De la misma manera, los horarios del alumno se encuentran dentro de su documento:
-
-```json
-"horario": {
-  "entrada": "07:30",
-  "regreso": "13:00"
-}
-```
-
-También se utiliza este criterio para los datos de la licencia del chofer.
-
-La utilización de documentos embebidos permite obtener la información relacionada mediante una misma lectura, evitando separar datos que normalmente serán utilizados conjuntamente.
-
-## References
-
-Las referencias se utilizarán cuando la información corresponda a una entidad independiente o pueda estar relacionada con varios documentos.
-
-Por ejemplo, cada alumno tendrá un `responsable_id`:
-
-```json
-"responsable_id": "RES001"
-```
-
-Esto permite relacionar al alumno con el responsable que lo dio de alta sin duplicar los datos personales del responsable dentro del documento del alumno.
-
-También los pagos utilizarán referencias:
-
-```json
-"responsable_id": "RES001",
-"alumno_id": "ALU001"
-```
-
-Esto permite que un mismo responsable pueda tener uno o varios alumnos y que cada alumno pueda tener múltiples registros de pagos a lo largo del tiempo, evitando duplicar información y facilitando el mantenimiento de los datos.
-
-La decisión de utilizar referencias en estos casos se basa en que responsables, alumnos y pagos representan información que puede crecer y modificarse de manera independiente.
-
-En conjunto, esta combinación permite aprovechar las características del modelo orientado a documentos. De esta manera, se decidió guardar juntos los datos que se van a consultar habitualmente al mismo tiempo y utilizar referencias cuando la información pueda modificarse o utilizarse de forma independiente.
-
-## Patrones de acceso y consultas proyectadas
+### Patrones de acceso y consultas proyectadas
 
 Para definir la estructura de los documentos también se tuvieron en cuenta las consultas que se espera realizar en el futuro desde la aplicación.
 
@@ -243,36 +302,263 @@ Algunas de las principales consultas serán:
 * Consultar el historial de pagos de un alumno.
 * Consultar qué alumnos tienen pagos pendientes.
 * Consultar los horarios registrados para los alumnos.
+* Consultar los conductores habilitados (`estado: "Activo"`) y el vencimiento de sus licencias.
+* Consultar los vehículos disponibles para el servicio y su capacidad.
 
 Estos patrones de acceso influyen en la forma en que se organizaron los documentos. Por ejemplo, los horarios se encuentran dentro del documento del alumno porque normalmente se necesitarán junto con sus datos. En cambio, el responsable se mantiene en una colección independiente y el alumno utiliza `responsable_id`, ya que un responsable puede tener uno o varios alumnos y sus datos personales no deberían repetirse en cada documento.
 
 De la misma manera, los pagos se mantienen en una colección independiente porque un alumno puede tener muchos pagos a lo largo del tiempo. Esto permite consultar el historial completo de pagos sin tener que modificar o hacer crecer constantemente el documento del alumno.
 
+Los conductores y los vehículos también tienen sus propias colecciones, ya que se consultan de forma independiente (por ejemplo, para saber quién está habilitado y qué vehículos están disponibles).
+
 De esta manera, la estructura propuesta busca que las consultas más habituales sean sencillas y que la información que puede crecer o modificarse de forma independiente no tenga que repetirse en diferentes documentos.
-
-
-
-
-
 
 ---
 
-## Implementación y pruebas - Fase 2
+## 3. Cambios en el modelo
 
-En esta fase se implementó el modelo diseñado anteriormente utilizando MongoDB. Se creó la base de datos `sistema-transporte-escolar` y las colecciones `alumnos`, `responsables`, `conductores`, `vehiculos` y `pagos`.
+El modelo de la Fase 1 se ajustó durante las Fases 2 y 3. Estos son los cambios y su motivo:
 
-También se cargaron datos iniciales en formato JSON y se desarrollaron consultas MQL para realizar búsquedas, actualizaciones y eliminaciones sobre la información del sistema.
+| Cambio | Dónde | Motivo |
+|---|---|---|
+| Se agregó el arreglo `personas_autorizadas` | `alumnos` | Registrar quién puede retirar al alumno y permitir consultas con `$elemMatch`. |
+| Se agregó `direcciones_servicio` (sólo en `ALU003`) | `alumnos` | Representar un caso real: una alumna con domicilio de vuelta distinto según el día. |
+| Se agregó `observaciones` (en algunos alumnos) y, con `$set`, `contactoEmergencia` | `alumnos` | Registrar indicaciones especiales y probar `$set` sobre un campo existente y sobre uno nuevo. |
+| Se agregó el contador `viajesRealizados` | `vehiculos` | Probar el incremento atómico con `$inc`. |
+| Se agregó el contador `pagosRegistrados` | `alumnos` | Mantener consistente el alumno al registrar un pago (transacción ACID). |
+| Nuevo estado `Dado de baja` | `vehiculos` | Identificar vehículos que ya no se usan y poder eliminarlos con un filtro estricto. |
+| Pagos pendientes sin `fechaPago` ni `metodoPago` | `pagos` | Reflejar que un pago pendiente todavía no tiene esos datos. |
+| Datos de ejemplo en `scripts/data/*.json` + `sembrado.js` | Repositorio | Que la base se pueda reconstruir desde cero con un solo comando. |
+| Autenticación, usuarios y `keyFile` | Configuración | Proteger el acceso (Sección 9). |
 
-### Pruebas de Consultas (MQL)
+Además de los cambios en el modelo, para este informe final se unificaron las tres fases en un único documento: se reemplazó la captura de la eliminación por una con el filtro verificado antes de borrar, y se reescribió la transacción para ejecutarse con el usuario de aplicación y mostrar el estado de los datos antes y después.
 
-Las siguientes consultas representan diferentes necesidades del sistema de gestión de transporte escolar.
+---
 
-### Consulta 1 - Coincidencia exacta
+## 4. Arquitectura
 
+La arquitectura utiliza Node.js y MongoDB con un Replica Set llamado `rs0`, formado por **dos nodos de datos y un árbitro** (esquema PSA: Primary-Secondary-Arbiter).
 
-Permite consultar los pagos registrados para un responsable específico. Esto facilita el control de los pagos realizados por cada familia.
+| Rol | Puerto | Función |
+|---|---|---|
+| PRIMARY | `27017` | Recibe las lecturas y escrituras. |
+| SECONDARY | `27018` | Mantiene una réplica de los datos. |
+| ARBITER | `27019` | Vota en las elecciones, no guarda datos. |
 
-**Código MQL:**
+![Diagrama de arquitectura del Replica Set](docs/img/arquitectura-diagrama.png)
+
+### Por qué un árbitro
+
+Para elegir un PRIMARY se necesita la **mayoría de los votos** del conjunto. Con tres miembros, la mayoría es 2. Un árbitro aporta el tercer voto sin el costo de guardar una copia más de los datos.
+
+### Qué pasa si falla cada miembro
+
+- **Cae el PRIMARY:** quedan SECONDARY + ARBITER (2 de 3 votos) y el SECONDARY es elegido PRIMARY (se observa en la Sección 7).
+- **Cae el árbitro:** quedan PRIMARY + SECONDARY (2 de 3). El servicio sigue funcionando, pero ya no hay margen para otro fallo.
+- **Caen el árbitro y un nodo de datos:** queda 1 de 3 votos, no hay mayoría. No se puede elegir PRIMARY y el nodo que queda sólo permite lecturas.
+
+### Limitación del esquema PSA
+
+Cuando cae un nodo de datos, la escritura con `w: "majority"` no se puede confirmar, porque la mayoría de **datos** ya no existe (el árbitro vota pero no guarda). Por eso el script de failover confirma cada escritura en el PRIMARY con `w: 1`.
+
+---
+
+## 5. Puesta en marcha
+
+Todos los comandos se ejecutan en **PowerShell**, dentro de la carpeta del proyecto, salvo que se indique otra cosa. Requisitos: MongoDB 8.x (`mongod` y `mongosh` en el PATH), Node.js y Git.
+
+> Las contraseñas de este ejemplo (`ClaveAdmin123` y `ClaveApp123`) son valores de muestra. Podés usar otras, pero las que elijas para `appTransporte` tienen que ser las mismas que pongas en la variable `MONGO_PASS`. **Nunca las subas al repositorio.**
+
+### 5.1 Clonar el proyecto e instalar dependencias
+
+```powershell
+git clone https://github.com/ValeA28/sistema-transporte-escolar.git
+cd sistema-transporte-escolar
+npm install
+```
+
+### 5.2 Crear las carpetas de datos y el keyFile
+
+Cada nodo necesita su propia carpeta de datos:
+
+```powershell
+mkdir rs0-data\nodo1
+mkdir rs0-data\nodo2
+mkdir rs0-data\arbitro
+```
+
+El `keyFile` permite que los nodos se autentiquen entre sí. No se sube al repositorio (está en `.gitignore`), por eso se genera en cada instalación:
+
+```powershell
+$bytes = New-Object byte[] 756
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+[Convert]::ToBase64String($bytes) | Set-Content -Path config\keyfile -Encoding ascii
+```
+
+### 5.3 Levantar los tres nodos
+
+El archivo `config/mongod.conf` define lo común a los tres nodos:
+
+```yaml
+net:
+  bindIp: 127.0.0.1
+replication:
+  replSetName: rs0
+security:
+  authorization: enabled
+  keyFile: config/keyfile
+```
+
+Abrí **tres ventanas de PowerShell** en la carpeta del proyecto y ejecutá un comando en cada una (quedan corriendo, no las cierres):
+
+```powershell
+mongod --config config\mongod.conf --port 27017 --dbpath rs0-data\nodo1
+```
+
+```powershell
+mongod --config config\mongod.conf --port 27018 --dbpath rs0-data\nodo2
+```
+
+```powershell
+mongod --config config\mongod.conf --port 27019 --dbpath rs0-data\arbitro
+```
+
+> Si en Windows existe el servicio `MongoDB` ocupando el puerto 27017, detenerlo antes (`net stop MongoDB`, desde una consola de administrador).
+
+### 5.4 Inicializar el Replica Set
+
+En una cuarta ventana:
+
+```powershell
+mongosh --port 27017
+```
+
+Dentro de `mongosh` (se puede hacer sin usuario porque MongoDB permite la primera configuración desde `localhost`):
+
+```javascript
+rs.initiate({
+  _id: "rs0",
+  members: [
+    { _id: 0, host: "127.0.0.1:27017" },
+    { _id: 1, host: "127.0.0.1:27018" },
+    { _id: 2, host: "127.0.0.1:27019", arbiterOnly: true }
+  ]
+})
+```
+
+Verificar que el nodo es PRIMARY (esperar unos segundos):
+
+```javascript
+db.hello().isWritablePrimary
+```
+
+Debe devolver `true`.
+
+### 5.5 Crear los usuarios
+
+Siguen en la misma sesión de `mongosh`. Ejecutar **una instrucción por vez**:
+
+```javascript
+use admin
+```
+
+```javascript
+db.createUser({
+  user: "adminTransporte",
+  pwd: "ClaveAdmin123",
+  roles: [{ role: "root", db: "admin" }]
+})
+```
+
+```javascript
+db.auth("adminTransporte", "ClaveAdmin123")
+```
+
+```javascript
+use sistema-transporte-escolar
+```
+
+```javascript
+db.createUser({
+  user: "appTransporte",
+  pwd: "ClaveApp123",
+  roles: [{ role: "readWrite", db: "sistema-transporte-escolar" }]
+})
+```
+
+```javascript
+exit
+```
+
+### 5.6 Cargar los datos de ejemplo
+
+Los scripts leen las credenciales de variables de entorno (así no hay contraseñas en el código). Desde PowerShell, en la carpeta del proyecto:
+
+```powershell
+$env:MONGO_USER = "appTransporte"
+$env:MONGO_PASS = "ClaveApp123"
+node scripts/sembrado.js
+```
+
+Salida esperada: `alumnos: 10`, `conductores: 10`, `pagos: 10`, `responsables: 18` y `vehiculos: 11` documentos cargados.
+
+El sembrado **borra y vuelve a cargar** cada colección, por lo que puede repetirse para volver al estado inicial.
+
+### 5.7 Ejecutar las pruebas
+
+Con las variables `MONGO_USER` y `MONGO_PASS` ya definidas:
+
+**Consultas MQL** (Sección 6):
+
+```powershell
+mongosh "mongodb://127.0.0.1:27017/sistema-transporte-escolar?replicaSet=rs0&authSource=sistema-transporte-escolar" -u appTransporte -p
+```
+
+Pegar cada consulta de `scripts/consultas.js` en `mongosh` (o usar `load("scripts/consultas.js")`).
+
+**Transacción ACID** (Sección 8):
+
+```powershell
+node scripts/transacciones.js
+```
+
+**Failover** (Sección 7):
+
+```powershell
+node scripts/failover.js
+```
+
+Con el script corriendo, detener el nodo PRIMARY con `Ctrl + C` en su ventana y observar la elección.
+
+**Acceso sin autenticación** (Sección 9):
+
+```powershell
+mongosh "mongodb://127.0.0.1:27017/sistema-transporte-escolar?directConnection=true" --eval "db.alumnos.find()"
+```
+
+Debe fallar con `Unauthorized`.
+
+### 5.8 Detener todo
+
+`Ctrl + C` en cada ventana de `mongod`. Los datos quedan guardados en `rs0-data/`.
+
+![Sembrado de datos](docs/img/sembrado.png)
+
+**Qué muestra:** el sembrado ejecutado con el usuario de aplicación, con las cinco colecciones cargadas (10, 10, 10, 18 y 11 documentos).
+
+**Qué demuestra:** que la base se puede reconstruir desde cero con un solo comando.
+
+---
+
+## 6. Consultas MQL
+
+Las consultas se ejecutan con el usuario de aplicación `appTransporte`. Están reunidas en `scripts/consultas.js`.
+
+### Consultas de lectura
+
+#### Consulta 1 — Coincidencia exacta
+
+**Problema de negocio:** consultar los pagos registrados de un responsable, para controlar lo que abonó cada familia.
 
 ```javascript
 db.pagos.find({
@@ -280,47 +566,41 @@ db.pagos.find({
 })
 ```
 
-Esta consulta busca los documentos cuyo `responsable_id` coincida exactamente con `RES001`.
+Busca los documentos cuyo `responsable_id` coincide exactamente con `RES001`.
 
-**Resultado de la ejecución:**
+![Consulta 1: coincidencia exacta](docs/img/consulta1-coincidencia-exacta.png)
 
-<img width="453" height="623" alt="Captura de pantalla 2026-09-21 195809" src="https://github.com/user-attachments/assets/b9c32358-4288-4f1b-a569-429f085292d5" />
+**Qué muestra:** los dos pagos del responsable `RES001` (`PAG001` y `PAG002`).
 
+**Qué demuestra:** que el filtro por coincidencia exacta devuelve sólo los pagos de ese responsable, es decir, el historial de pagos de una familia.
 
 ---
 
-### Consulta 2 - Operador de comparación
+#### Consulta 2 — Operador de comparación
 
-
-Permite consultar los pagos cuyo monto sea superior a $85.000. Esto puede ser útil para analizar los pagos de mayor importe.
-
-**Código MQL:**
+**Problema de negocio:** identificar los pagos de monto superior a $85.000, para analizar los de mayor importe.
 
 ```javascript
 db.pagos.find({
-  monto: {
-    $gt: 85000
-  }
+  monto: { $gt: 85000 }
 })
 ```
 
-El operador `$gt` permite buscar valores mayores que el monto indicado.
+`$gt` devuelve los documentos con un valor mayor al indicado.
 
-**Resultado de la ejecución:**
+![Consulta 2: operador de comparación (1)](docs/img/consulta2-comparacion-1.png)
+![Consulta 2: operador de comparación (2)](docs/img/consulta2-comparacion-2.png)
+![Consulta 2: operador de comparación (3)](docs/img/consulta2-comparacion-3.png)
 
-<img width="343" height="690" alt="Captura de pantalla 2026-09-21 193302" src="https://github.com/user-attachments/assets/2599f481-d655-4eaf-9b3b-ea836cd825c5" />
-<img width="328" height="837" alt="Captura de pantalla 2026-09-21 193332" src="https://github.com/user-attachments/assets/7111dff5-6df2-4729-88d5-141348866d0e" />
-<img width="297" height="237" alt="Captura de pantalla 2026-09-21 193341" src="https://github.com/user-attachments/assets/99972ace-878b-4ea3-a19f-2b1213503951" />
+**Qué muestra:** los pagos con monto mayor a $85.000 (`PAG002`, `PAG004`, `PAG007`, `PAG008`, `PAG009` y `PAG010`, todos de $90.000).
 
+**Qué demuestra:** que `$gt` filtra por un valor numérico. Entre los resultados hay pagos pendientes (por ejemplo `PAG007` y `PAG010`), que no tienen `fechaPago` ni `metodoPago`: es una de las variaciones de estructura del modelo.
 
 ---
 
-### Consulta 3 - Notación de punto (Dot Notation)
+#### Consulta 3 — Notación de punto
 
-
-Permite consultar qué alumnos tienen un determinado horario de entrada, facilitando la organización de los recorridos del transporte escolar.
-
-**Código MQL:**
+**Problema de negocio:** saber qué alumnos entran a las 07:30, para organizar los recorridos.
 
 ```javascript
 db.alumnos.find({
@@ -328,88 +608,70 @@ db.alumnos.find({
 })
 ```
 
-En esta consulta se utiliza la notación de punto para acceder al campo `entrada`, que se encuentra dentro del objeto `horario`.
+La notación de punto accede al campo `entrada`, que está dentro del objeto embebido `horario`.
 
-**Resultado de la ejecución:**
+![Consulta 3: notación de punto (1)](docs/img/consulta3-dot-notation-1.png)
+![Consulta 3: notación de punto (2)](docs/img/consulta3-dot-notation-2.png)
+![Consulta 3: notación de punto (3)](docs/img/consulta3-dot-notation-3.png)
+![Consulta 3: notación de punto (4)](docs/img/consulta3-dot-notation-4.png)
 
-<img width="696" height="817" alt="Captura de pantalla 2026-09-21 192103" src="https://github.com/user-attachments/assets/fc07fa18-5594-446a-8184-78f753fe814d" />
-<img width="378" height="771" alt="Captura de pantalla 2026-09-21 192413" src="https://github.com/user-attachments/assets/f1440040-5b28-4250-9b25-6bd45b7cf9be" />
-<img width="785" height="807" alt="Captura de pantalla 2026-09-21 192428" src="https://github.com/user-attachments/assets/581ad7df-4741-45f7-b2c3-e01d09b0e643" />
-<img width="342" height="601" alt="Captura de pantalla 2026-09-21 192440" src="https://github.com/user-attachments/assets/fbc39034-006f-4e21-9969-cb462b975557" />
+**Qué muestra:** los alumnos cuyo horario de entrada es `07:30` (`ALU001`, `ALU004`, `ALU007` y `ALU010`).
 
+**Qué demuestra:** que la notación de punto permite filtrar por un campo que está dentro de un documento embebido (`horario.entrada`).
 
 ---
 
-### Consulta 4 - Proyección de campos
+#### Consulta 4 — Proyección que excluye `_id`
 
-
-Permite consultar información específica de los conductores sin mostrar todos los datos almacenados. En este caso se muestran solamente el nombre, apellido, teléfono y estado.
-
-**Código MQL:**
+**Problema de negocio:** obtener un listado de contacto de los conductores sin mostrar datos innecesarios.
 
 ```javascript
 db.conductores.find(
   {},
-  {
-    _id: 0,
-    nombre: 1,
-    apellido: 1,
-    telefono: 1,
-    estado: 1
-  }
+  { _id: 0, nombre: 1, apellido: 1, telefono: 1, estado: 1 }
 )
 ```
 
-La proyección permite seleccionar los campos que se desean mostrar. Se excluye explícitamente `_id` utilizando `_id: 0`.
+La proyección elige los campos a mostrar. `_id: 0` excluye explícitamente el identificador.
 
-**Resultado de la ejecución:**
+![Consulta 4: proyección (1)](docs/img/consulta4-proyeccion-1.png)
+![Consulta 4: proyección (2)](docs/img/consulta4-proyeccion-2.png)
+![Consulta 4: proyección (3)](docs/img/consulta4-proyeccion-3.png)
 
-<img width="338" height="842" alt="Captura de pantalla 2026-09-21 213038" src="https://github.com/user-attachments/assets/36737607-9052-4a16-844d-a412fc6e48da" />
-<img width="277" height="718" alt="Captura de pantalla 2026-09-21 213311" src="https://github.com/user-attachments/assets/4ce08d8e-5ea9-45b8-998e-da3bb74f2204" />
-<img width="276" height="542" alt="Captura de pantalla 2026-09-21 213341" src="https://github.com/user-attachments/assets/81922356-613b-4074-a7fd-67b000211b18" />
+**Qué muestra:** los conductores con sólo `nombre`, `apellido`, `telefono` y `estado`, sin el campo `_id`.
 
+**Qué demuestra:** que la proyección con `_id: 0` excluye explícitamente el identificador y devuelve únicamente los datos necesarios.
 
 ---
 
-### Consulta 5 - Filtrado dentro de un arreglo con `$elemMatch`
+#### Consulta 5 — Búsqueda en un arreglo con `$elemMatch`
 
-
-Permite consultar los alumnos que tienen entre sus personas autorizadas a una persona cuyo parentesco sea abuelo.
-
-**Código MQL:**
+**Problema de negocio:** encontrar los alumnos que tienen autorizado a un abuelo para retirarlos.
 
 ```javascript
 db.alumnos.find({
   personas_autorizadas: {
-    $elemMatch: {
-      parentesco: "Abuelo"
-    }
+    $elemMatch: { parentesco: "Abuelo" }
   }
 })
 ```
 
-El operador `$elemMatch` permite buscar dentro del arreglo `personas_autorizadas` un elemento que cumpla con la condición indicada.
+`$elemMatch` busca, dentro del arreglo `personas_autorizadas`, un elemento que cumpla la condición.
 
-**Resultado de la ejecución:**
+![Consulta 5: $elemMatch (1)](docs/img/consulta5-elemmatch-1.png)
+![Consulta 5: $elemMatch (2)](docs/img/consulta5-elemmatch-2.png)
 
-<img width="360" height="778" alt="Captura de pantalla 2026-09-22 001133" src="https://github.com/user-attachments/assets/a07bcf04-db94-4afb-bc52-1256d79355b8" />
-<img width="363" height="807" alt="Captura de pantalla 2026-09-22 001210" src="https://github.com/user-attachments/assets/9829efd7-51a7-4a8e-ad0d-06aaf3746b3b" />
+**Qué muestra:** los alumnos que tienen entre sus personas autorizadas a alguien con parentesco `Abuelo`: `ALU008` (Fernando Díaz) y `ALU010` (Gabriel García).
 
+**Qué demuestra:** que `$elemMatch` busca dentro de un arreglo de subdocumentos un elemento que cumpla la condición.
 
 ---
 
-## Actualizaciones y eliminación
+### Operaciones de escritura
 
-Además de las consultas de lectura, se realizaron tres operaciones de modificación y eliminación.
+#### Operación 1 — `$set` (modificar un campo existente y agregar uno nuevo)
 
-### Operación 1 - Actualización con `$set`
-
-
-Permite actualizar información de un alumno y agregar un dato adicional para situaciones de emergencia.
-
-En este caso se modificó la observación del alumno `ALU007` y se agregó la propiedad `contactoEmergencia`.
-
-**Código MQL:**
+**Problema de negocio:** actualizar la indicación de retiro de un alumno y registrar un contacto de emergencia.
 
 ```javascript
 db.alumnos.updateOne(
@@ -423,54 +685,42 @@ db.alumnos.updateOne(
 )
 ```
 
-El operador `$set` permite modificar un campo existente y también agregar una nueva propiedad si esta no existe.
+`$set` modifica `observaciones` (ya existía) y crea `contactoEmergencia` (no existía).
 
-**Resultado de la ejecución:**
+![Operación 1: $set (1)](docs/img/operacion1-set-1.png)
+![Operación 1: $set (2)](docs/img/operacion1-set-2.png)
 
-<img width="1116" height="485" alt="Captura de pantalla 2026-09-22 012507" src="https://github.com/user-attachments/assets/ac859cae-ccb0-406f-800b-a3ca96a380bd" />
-<img width="913" height="247" alt="Captura de pantalla 2026-09-22 012651" src="https://github.com/user-attachments/assets/5301cea9-ecb1-4748-ad99-57b49ffdccab" />
+**Qué muestra:** la primera captura, la actualización de `ALU007` (`matchedCount: 1` y `modifiedCount: 1`); la segunda, el documento después del cambio, con `observaciones` modificada y el campo nuevo `contactoEmergencia`.
 
+**Qué demuestra:** que `$set` modifica un campo existente y agrega una propiedad nueva en la misma operación.
 
 ---
 
-### Operación 2 - Incremento con `$inc`
+#### Operación 2 — `$inc` (incremento atómico)
 
-
-Permite llevar un contador de los viajes realizados por un vehículo. Cada vez que se registra un nuevo viaje, el contador puede incrementarse.
-
-En este caso se incrementó en 1 la cantidad de viajes realizados por el vehículo `VEH001`.
-
-**Código MQL:**
+**Problema de negocio:** llevar la cuenta de los viajes realizados por un vehículo.
 
 ```javascript
 db.vehiculos.updateOne(
   { _id: "VEH001" },
-  {
-    $inc: {
-      viajesRealizados: 1
-    }
-  }
+  { $inc: { viajesRealizados: 1 } }
 )
 ```
 
-El operador `$inc` incrementa el valor numérico indicado. Como `viajesRealizados` no existía inicialmente, MongoDB creó la propiedad con valor `1`.
+`$inc` suma de forma atómica, sin necesidad de leer el valor antes. Como `viajesRealizados` no existía, MongoDB lo crea con valor `1`.
 
-**Resultado de la ejecución:**
+![Operación 2: $inc (1)](docs/img/operacion2-inc-1.png)
+![Operación 2: $inc (2)](docs/img/operacion2-inc-2.png)
 
-<img width="396" height="458" alt="Captura de pantalla 2026-09-22 035726" src="https://github.com/user-attachments/assets/6da3ebe4-40af-4322-a67f-11a33177f960" />
-<img width="245" height="177" alt="Captura de pantalla 2026-09-22 035748" src="https://github.com/user-attachments/assets/858d4f42-667b-449a-b08e-7c85ce66aa2c" />
+**Qué muestra:** la primera captura, la actualización de `VEH001` (`matchedCount: 1` y `modifiedCount: 1`); la segunda, el vehículo con `viajesRealizados: 1`.
 
+**Qué demuestra:** que `$inc` suma de forma atómica y crea el contador cuando todavía no existe.
 
 ---
 
-### Operación 3 - Eliminación segura con `deleteOne`
+#### Operación 3 — Eliminación segura con `deleteOne`
 
-
-Permite eliminar un registro específico que ya no debe formar parte de la colección, utilizando un criterio de filtrado estricto para evitar eliminar otros documentos.
-
-Para esta prueba se utilizó el vehículo `VEH011`, marcado como `"Dado de baja"`, que está incluido en el archivo `vehiculos.json`.
-
-**Código MQL:**
+**Problema de negocio:** quitar un vehículo que ya fue dado de baja, sin riesgo de borrar otros.
 
 ```javascript
 db.vehiculos.find({ _id: "VEH011", estado: "Dado de baja" });
@@ -479,336 +729,256 @@ db.vehiculos.deleteOne({ _id: "VEH011", estado: "Dado de baja" });
 db.vehiculos.countDocuments({ _id: "VEH011" });
 ```
 
-La eliminación utiliza dos condiciones: el identificador del vehículo y su estado. De esta manera, solamente se elimina el documento que cumple ambas condiciones.
+El filtro usa dos condiciones (identificador y estado), de modo que sólo se elimina el documento que cumple ambas. **Antes** de borrar se verificó con `find` y `countDocuments` que el filtro coincide con un único documento (`1`). **Después** se comprobó que ya no existe (`0`).
 
-Antes de eliminar, se verificó con `find` y `countDocuments` que el filtro coincide con un único documento. Después de eliminar, se comprobó que el documento ya no existe.
+Estado previo (el vehículo `VEH011` existe):
 
-**Resultado de la ejecución:**
+![Estado antes de la eliminación](docs/img/operacion3-antes.png)
 
-La captura muestra el documento encontrado, el conteo previo de `1`, la eliminación (`deletedCount: 1`) y el conteo final de `0`.
-**Resultado de la ejecución:**
+Verificación, eliminación (`deletedCount: 1`) y conteo final (`0`):
 
-<img width="312" height="532" alt="Captura de pantalla 2026-09-22 002630" src="https://github.com/user-attachments/assets/a595b6a4-0abd-4967-8d67-91b5308bd23b" />
-<img width="313" height="246" alt="Captura de pantalla 2026-09-22 040503" src="https://github.com/user-attachments/assets/99d8056b-3a32-4e1d-82ef-f3725ce78d0e" />
+![Eliminación y verificación](docs/img/operacion3-eliminacion.png)
 
+> Para repetir la prueba se puede volver a cargar el vehículo con `node scripts/sembrado.js`.
 
 ---
 
-## Conclusión de las pruebas
-
-Las consultas y operaciones realizadas permitieron comprobar el funcionamiento de MongoDB sobre el modelo diseñado para el sistema de transporte escolar.
-
-Se utilizaron consultas de filtrado, operadores de comparación, notación de punto, proyecciones y búsquedas dentro de arreglos. También se realizaron operaciones de actualización y eliminación para comprobar el manejo de los datos.
-
-Las pruebas permitieron verificar que la información puede consultarse y modificarse de acuerdo con las necesidades del sistema, aprovechando las características del modelo orientado a documentos.
-
-
-
-
-
-
-
-# Fase 3: Resiliencia, Transacciones y Securización
-
-## Introducción
-
-En esta fase del proyecto se busca mejorar la disponibilidad, la consistencia y la seguridad de la base de datos del Sistema de Gestión de Transporte Escolar, utilizando las funcionalidades de MongoDB.
-
-El objetivo es pasar de una base de datos utilizada de manera local a una configuración que permita tolerar fallos, mantener la consistencia de las operaciones críticas y controlar el acceso a la información.
-
-Para ello, el trabajo se divide en tres etapas:
-
-1. **Alta disponibilidad:** configurar un Replica Set de MongoDB con tres nodos y comprobar la elección automática de un nuevo nodo principal ante la caída del PRIMARY.
-2. **Transacciones ACID:** implementar transacciones que permitan confirmar operaciones exitosas y revertir los cambios cuando se produzca un error o se incumpla una regla de negocio.
-3. **Seguridad:** habilitar la autenticación de MongoDB y crear usuarios con distintos permisos, aplicando el principio de mínimo privilegio.
-
-## Paso 1: Alta disponibilidad
+## 7. Bitácora del failover
 
 ### Objetivo
 
-Configurar un Replica Set de MongoDB compuesto por un nodo PRIMARY, un nodo SECONDARY y un ARBITER. Posteriormente, comprobar su capacidad de recuperación mediante la interrupción intencional del nodo principal mientras se ejecutan inserciones de documentos.
+Comprobar que el Replica Set elige automáticamente un nuevo PRIMARY cuando el nodo principal deja de estar disponible, mientras una aplicación sigue insertando datos.
 
-Esta prueba permite verificar si MongoDB puede elegir automáticamente un nuevo PRIMARY cuando el nodo principal deja de estar disponible.
+### Estado inicial
 
-### 1. Configuración del Replica Set
+El nodo `27017` era PRIMARY, `27018` SECONDARY y `27019` ARBITER.
 
-Se modificó el archivo de configuración `mongod.cfg` para habilitar la replicación de MongoDB mediante el conjunto `rs0`. Posteriormente, se reinició el servicio para aplicar los cambios.
+![Estado inicial del Replica Set (1)](docs/img/failover-estado-inicial-1.png)
+![Estado inicial del Replica Set (2)](docs/img/failover-estado-inicial-2.png)
 
-<img width="840" height="901" alt="image" src="https://github.com/user-attachments/assets/5ac423b5-3b33-4f22-b286-c53395aeafdb" />
+### Script de inserción continua
 
+`scripts/failover.js` se conecta al Replica Set con los tres miembros en la URI e inserta un documento cada 3 segundos en la colección `prueba_failover` (identificador, mensaje, número y fecha). Si no hay PRIMARY, **reintenta la misma inserción** hasta que haya uno, y si el documento ya había sido guardado (error `11000`) lo da por hecho. Así no hay pérdidas ni duplicados.
 
-### 2. Inicialización del Replica Set
+![Ejecución del script de inserción continua](docs/img/failover-script.png)
 
-Desde MongoDB Shell (`mongosh`), se ejecutó el comando `rs.initiate()` para inicializar el Replica Set `rs0`, utilizando inicialmente el nodo `127.0.0.1:27017`.
+### Caída del PRIMARY
 
-Esta inicialización permitió comenzar a configurar los demás miembros del conjunto.
+Se detuvo intencionalmente el proceso del nodo `27017` (que era PRIMARY) con `Ctrl + C` mientras el script estaba insertando.
 
-<img width="975" height="859" alt="image" src="https://github.com/user-attachments/assets/9ca636c7-b9d5-43fe-9c7a-f2b4d962e9e7" />
+![Detención del nodo PRIMARY](docs/img/failover-detencion-primary.png)
 
-### 3. Incorporación del Arbiter
+### Elección del nuevo PRIMARY
 
-Se incorporó una tercera instancia de MongoDB en el puerto `27019`, configurada como Arbiter. Este miembro participa en las elecciones del Replica Set, pero no almacena una copia de los datos de la aplicación.
+Con `db.hello()` se comprobó que `127.0.0.1:27018` asumió el rol de PRIMARY. La elección tardó unos **16 segundos**.
 
-La incorporación permitió completar la configuración de los tres miembros necesarios para esta práctica.
-<img width="855" height="354" alt="image" src="https://github.com/user-attachments/assets/956ba916-1278-4800-9b0c-c37394ee7e8b" />
+![Nuevo PRIMARY verificado con db.hello()](docs/img/failover-nuevo-primary-hello.png)
 
-### 4. Ejecución del script de inserciones
+### Continuidad de las inserciones
 
-Se creó el archivo `scripts/failover.js` utilizando Node.js y el controlador de MongoDB.
+Durante la elección el script avisó que no había PRIMARY y reintentó la misma inserción. Al elegirse `27018`, las inserciones continuaron con numeración consecutiva, **sin pérdida ni duplicación**. La captura muestra la última inserción antes de la caída (la 38), los avisos de espera y la continuidad desde la 39.
 
-El script se conecta al Replica Set `rs0` e inserta documentos automáticamente cada tres segundos en la colección `prueba_failover`. Cada documento incluye un identificador, un mensaje, un número y la fecha de inserción.
+![Continuidad de las inserciones durante el failover](docs/img/failover-continuidad-inserciones.png)
 
-Este procedimiento permite observar el comportamiento de las operaciones de escritura durante la prueba de alta disponibilidad.
+El script confirma cada escritura en el PRIMARY (`w: 1`). Con un árbitro, cuando cae un nodo de datos queda uno solo con datos, y una escritura con `w: "majority"` quedaría en espera (se observó en `majorityWriteDate`, que se detuvo hasta que el nodo caído volvió).
 
-<img width="755" height="383" alt="Captura de pantalla 2026-11-12 035634" src="https://github.com/user-attachments/assets/246b8090-ebaa-43e4-8266-b511e1c57715" />
+### Recuperación del nodo
 
+Al volver a iniciar `27017`, se reincorporó como SECONDARY y `27018` siguió como PRIMARY.
 
-### 5. Simulación de la caída del PRIMARY
+El nodo recuperado no vuelve a ser PRIMARY: se sincroniza con el PRIMARY actual y queda como copia. El rol lo tiene el nodo que ganó la última elección, no un nodo fijo, y cambiar de PRIMARY otra vez obligaría a una nueva elección sin necesidad.
 
-Para comprobar la tolerancia a fallos, se detuvo intencionalmente el proceso correspondiente al nodo que ejercía el rol de PRIMARY.
+![Recuperación del nodo caído](docs/img/failover-recuperacion-nodo.png)
+
+### Código del script
+
+<details>
+<summary>Ver el código completo y comentado de <code>scripts/failover.js</code></summary>
+
+```javascript
+// Script de prueba de alta disponibilidad (failover).
+// Inserta un documento cada 3 segundos en el Replica Set rs0.
+// Si el PRIMARY cae, espera a que se elija uno nuevo y reintenta
+// la MISMA inserción, sin duplicar documentos ni saltear números.
+
+// Importar MongoClient para conectarse a MongoDB.
+const { MongoClient } = require("mongodb");
+
+// Credenciales opcionales: solo hacen falta si la autenticación está habilitada.
+// Se leen de variables de entorno para no escribir contraseñas en el código.
+//   PowerShell:  $env:MONGO_USER="appTransporte"; $env:MONGO_PASS="tu_clave"
+const usuario = process.env.MONGO_USER;
+const clave = process.env.MONGO_PASS;
+const credenciales = usuario
+  ? `${encodeURIComponent(usuario)}:${encodeURIComponent(clave)}@`
+  : "";
+const authSource = usuario ? "&authSource=sistema-transporte-escolar" : "";
+
+// URI con los tres miembros, para seguir conectado aunque cambie el PRIMARY.
+const uri =
+  `mongodb://${credenciales}127.0.0.1:27017,127.0.0.1:27018,127.0.0.1:27019` +
+  `/sistema-transporte-escolar?replicaSet=rs0${authSource}`;
 
-Esta interrupción permitió simular la caída del nodo principal mientras se realizaba la prueba de alta disponibilidad.
+// Espera una cantidad de milisegundos.
+const esperar = (ms) => new Promise((resolver) => setTimeout(resolver, ms));
 
-<img width="416" height="66" alt="Captura de pantalla 2026-11-12 040808" src="https://github.com/user-attachments/assets/4f5c9616-ab54-4865-9677-2c0cf92c7332" />
+// Devuelve la hora actual como texto (HH:MM:SS).
+const hora = () => new Date().toLocaleTimeString("es-AR", { hour12: false });
 
+// Bandera para detener el script ordenadamente con Ctrl + C.
+let detener = false;
+process.on("SIGINT", () => {
+  // Segundo Ctrl + C: salir de inmediato (por si hay una inserción en espera).
+  if (detener) process.exit(0);
+  detener = true;
+  console.log("\nDeteniendo el script... (Ctrl + C otra vez para salir ya)");
+});
 
-### 6. Elección automática de un nuevo PRIMARY
+async function main() {
+  // serverSelectionTimeoutMS corto: si no hay PRIMARY, falla rápido
+  // y el script lo informa en pantalla en vez de quedar en silencio.
+  // writeConcern w:1: la escritura se confirma cuando la recibe el PRIMARY.
+  // En un Replica Set con árbitro, si cae el nodo de datos no hay mayoría de
+  // nodos con datos y una escritura con w:"majority" quedaría esperando.
+  const client = new MongoClient(uri, {
+    serverSelectionTimeoutMS: 5000,
+    writeConcern: { w: 1 },
+  });
+  await client.connect();
+  console.log("Conectado al Replica Set rs0");
 
-Después de detener el nodo principal, se comprobó el estado de la topología mediante el comando `db.hello()`.
+  const coleccion = client
+    .db("sistema-transporte-escolar")
+    .collection("prueba_failover");
+
+  // Identificador de esta corrida: evita chocar con documentos de pruebas anteriores.
+  const corrida = Date.now();
+  let numero = 1;
+
+  console.log("Iniciando inserciones cada 3 segundos...");
+  console.log("Presioná Ctrl + C para detener el script.\n");
+
+  while (!detener) {
+    // Un solo documento por número, con un _id único y fijo.
+    const documento = {
+      _id: `FAILOVER-${corrida}-${numero}`,
+      mensaje: "Inserción de prueba de alta disponibilidad",
+      numero,
+      fecha: new Date(),
+    };
+
+    // Se reintenta el MISMO documento hasta que quede guardado.
+    // Nunca hay dos intentos en paralelo: el bucle espera cada resultado.
+    let guardado = false;
+    while (!guardado && !detener) {
+      try {
+        await coleccion.insertOne(documento);
+        guardado = true;
+        console.log(`Inserción ${numero} realizada correctamente - ${hora()}`);
+      } catch (error) {
+        if (error.code === 11000) {
+          // El documento ya estaba guardado: la escritura llegó antes de la caída
+          // y solo se perdió la confirmación. No se duplicó nada.
+          guardado = true;
+          console.log(
+            `Inserción ${numero} confirmada (ya se había guardado antes de la caída) - ${hora()}`
+          );
+        } else if (error.code === 13 || error.code === 18) {
+          // Problema de autenticación o permisos: reintentar no lo arregla.
+          throw error;
+        } else {
+          // Sin PRIMARY disponible (elección en curso): esperar y reintentar.
+          console.log(
+            `Sin PRIMARY disponible, esperando la elección de uno nuevo... - ${hora()}`
+          );
+          await esperar(1000);
+        }
+      }
+    }
 
-El resultado mostró que `127.0.0.1:27018` había asumido el rol de PRIMARY. Esto demuestra que MongoDB realizó una elección automática tras la caída del nodo que ejercía ese rol.
+    numero++;
+    await esperar(3000);
+  }
 
-<img width="922" height="863" alt="Captura de pantalla 2026-11-12 040001(1)" src="https://github.com/user-attachments/assets/c8628bf2-01de-44fa-83cf-a8745b11eecd" />
+  await client.close();
+  console.log("Script detenido.");
+}
 
+main().catch((error) => {
+  console.error("Error general:", error.message);
+  process.exit(1);
+});
+```
 
+</details>
 
-### 7. Recuperación del nodo
+---
 
-Una vez finalizada la prueba de caída, se volvió a iniciar el nodo `127.0.0.1:27017`.
+## 8. Transacción ACID
 
-Mediante `db.hello()` se comprobó que el nodo volvió a formar parte del Replica Set como SECONDARY, mientras que `127.0.0.1:27018` continuó como PRIMARY.
+### Proceso elegido
 
-<img width="914" height="907" alt="Captura de pantalla 2026-11-12 040542" src="https://github.com/user-attachments/assets/3f4084e0-28be-44a1-ac5f-4527697c3814" />
+El **registro de un pago mensual**: se inserta el pago en `pagos` y se incrementa el contador `pagosRegistrados` del alumno. Ambas operaciones deben confirmarse juntas o ninguna.
 
+El script es `scripts/transacciones.js` y se ejecuta con el usuario de aplicación (ver Sección 5.7).
 
-### 8. Continuidad de las inserciones durante la prueba de alta disponibilidad
+### Cómo funciona
 
-Durante la prueba se detuvo intencionalmente el nodo que actuaba como PRIMARY para comprobar la capacidad de recuperación del Replica Set.
+```javascript
+const session = client.startSession();
+session.startTransaction();
 
-En la ejecución del script se observó una interrupción temporal de unos 16 segundos, mientras se realizaba la elección del nuevo PRIMARY. Durante ese lapso el script informó que no había un PRIMARY disponible y reintentó la misma inserción. Una vez elegido el nodo `27018`, las inserciones continuaron con numeración consecutiva, sin pérdida ni duplicación de documentos.
+// Las dos operaciones llevan { session }: pertenecen a la misma transacción.
+await pagos.insertOne(pago, { session });
+await alumnos.updateOne(
+  { _id: "ALU001" },
+  { $inc: { pagosRegistrados: 1 } },
+  { session }
+);
 
-La captura muestra la última inserción antes de la caída (la número 38), los avisos de espera durante la elección y la continuidad de las inserciones a partir de la número 39.
+await session.commitTransaction();   // todo se confirma
+// ...o ante un error:
+await session.abortTransaction();    // todo se revierte
+```
 
-El script confirma cada escritura en el PRIMARY (`w: 1`). En un Replica Set con árbitro, cuando cae un nodo de datos solo queda uno con datos, y una escritura que exigiera confirmación de la mayoría quedaría en espera. Esta limitación se observó en `majorityWriteDate`, que quedó detenido hasta que el nodo caído volvió a unirse.
+Antes y después de cada escenario, la función `mostrarEstado` imprime si el pago existe y el valor del contador del alumno `ALU001`. Cada ejecución usa identificadores únicos (`PAG-ACID-<fecha>-1` y `-2`), por lo que el script puede repetirse.
 
-<img width="692" height="592" alt="Captura de pantalla 2026-11-12 035813" src="https://github.com/user-attachments/assets/dad5f23a-0fa5-4ac1-ae17-8c8867608240" />
+La prueba se ejecuta con los **tres nodos del Replica Set activos**. Con un nodo de datos caído, una confirmación con `w: "majority"` no se puede completar (ver Sección 4), por eso la transacción se prueba antes de simular cualquier falla.
 
+### Escenario 1: transacción exitosa
 
+Se registra un pago de $95.000 y se incrementa el contador. Se confirma con `commitTransaction()`.
 
-## Paso 2: Transacciones ACID
+| | Pago existe | Contador de `ALU001` |
+|---|---|---|
+| Antes | `false` | 0 |
+| Después | `true` | 1 |
 
-### Objetivo
+### Escenario 2: transacción fallida (provocada)
 
-Implementar transacciones en MongoDB para garantizar la consistencia de las operaciones críticas del Sistema de Gestión de Transporte Escolar. Se realizaron dos pruebas: una transacción exitosa y otra fallida, utilizando `commitTransaction()` y `abortTransaction()`.
+Se intenta registrar un pago de monto `0`. Se hacen las dos operaciones dentro de la transacción y luego se valida la regla de negocio (el monto debe ser mayor que cero). Al incumplirse, se lanza un error y se ejecuta `abortTransaction()`.
 
-### 1. Proceso seleccionado
+| | Pago existe | Contador de `ALU001` |
+|---|---|---|
+| Antes | `false` | 1 |
+| Después | `false` | 1 |
 
-Se seleccionó el registro de pagos mensuales de los alumnos como proceso crítico del sistema.
+El pago inválido no quedó guardado y el contador no se modificó: ambas operaciones fueron revertidas.
 
-Cuando se registra un pago, también se actualiza la información relacionada con el alumno. Ambas operaciones deben confirmarse conjuntamente para evitar inconsistencias en la información.
+### Evidencia
 
-Para implementar este comportamiento se creó el archivo `scripts/transacciones.js`, utilizando Node.js y el controlador de MongoDB.
+El resumen final muestra el contador al inicio (0), al final (1) y el aumento (1), que corresponde únicamente a la transacción exitosa.
 
-### 2. Conexión al Replica Set
+![Ejecución de la transacción ACID](docs/img/transaccion-evidencia.png)
 
-Antes de ejecutar las pruebas, se estableció una conexión con el nodo de MongoDB ubicado en el puerto `27018`, perteneciente al Replica Set `rs0`.
+### Por qué se necesita un Replica Set
 
-La conexión se realizó mediante MongoDB Shell (`mongosh`). El indicador `rs0 [direct: primary]` confirmó que el nodo estaba actuando como PRIMARY.
+Una transacción tiene que confirmarse completa o no confirmarse. MongoDB lo logra con el oplog, el registro ordenado de cambios que lleva el PRIMARY. Al confirmar, las dos operaciones (insertar el pago y sumar el contador) se anotan juntas como una sola unidad y los SECONDARY la repiten entera; si se cancela, no se anota nada. Como el oplog sólo existe en un Replica Set, esta prueba se ejecuta sobre `rs0` (ver Sección 4).
 
-Esta conexión permitió ejecutar el script `scripts/transacciones.js` y realizar las pruebas de transacciones ACID.
+### Código completo
 
-<img width="1112" height="395" alt="Captura de pantalla 2026-10-19 014403" src="https://github.com/user-attachments/assets/b47bf40d-f4e4-4eb0-806b-0753295cf19f" />
-
-### 3. Transacción exitosa
-
-En la primera prueba se inició una transacción mediante `session.startTransaction()`. Dentro de ella se insertó un pago en la colección `pagos` y se incrementó el campo `pagosRegistrados` del alumno correspondiente.
-
-Finalmente, se ejecutó `commitTransaction()` para confirmar los cambios.
-
-El resultado fue satisfactorio: el programa confirmó que el pago se encontraba guardado en la base de datos y que la actualización del alumno se realizó correctamente.
-
-### 4. Transacción fallida
-
-En la segunda prueba se intentó registrar un pago con monto cero, incumpliendo la regla de negocio que establece que el importe debe ser mayor que cero.
-
-Dentro de la transacción se realizaron dos operaciones: la inserción del pago en la colección `pagos` y la actualización del contador `pagosRegistrados` del alumno.
-
-Luego, el programa detectó el incumplimiento de la regla de negocio y ejecutó `abortTransaction()` para cancelar la transacción.
-
-De esta manera, se revirtieron ambas operaciones: el pago inválido no quedó almacenado y el contador del alumno no se incrementó como consecuencia de la transacción fallida.
-
-### 5. Evidencia de ejecución
-
-La siguiente captura muestra la ejecución de ambas pruebas y la comprobación final de los resultados.
-
-Se verificó que el pago válido quedó guardado (`true`), que el pago inválido no quedó almacenado (`false`) y que el contador del alumno pasó de 1 a 2 debido únicamente a la transacción exitosa de esta ejecución.
-
-<img width="777" height="492" alt="image" src="https://github.com/user-attachments/assets/7a18faf9-9c8e-4210-9c38-2e8a9c287284" />
-
-### 6. Conclusión
-
-Las pruebas permitieron comprobar el funcionamiento de las transacciones de MongoDB en dos escenarios diferentes.
-
-En el escenario exitoso, los cambios se confirmaron mediante `commitTransaction()`. En el escenario fallido, la transacción se canceló mediante `abortTransaction()`, revirtiendo tanto la inserción del pago inválido como la actualización del alumno.
-
-De esta manera, se aplicaron transacciones al proceso de registro de pagos del Sistema de Gestión de Transporte Escolar, evitando que una operación incompleta dejara información inconsistente entre las colecciones.
-
-
-## 3. Seguridad y autenticación
-
-El objetivo de esta etapa fue proteger la base de datos del Sistema de Gestión de Transporte Escolar mediante la configuración de la autenticación y la creación de usuarios con distintos niveles de permisos.
-
-#### 3.1. Verificación del Replica Set
-
-Se verificó el estado de los tres miembros del Replica Set `rs0`. El resultado mostró los siguientes estados:
-
-- **Nodo 1 (27017):** PRIMARY.
-- **Nodo 2 (27018):** SECONDARY.
-- **Nodo 3 (27019):** ARBITER.
-
-Esta comprobación permitió verificar la configuración y el estado de los miembros del Replica Set.
-
-<img width="886" height="177" alt="image" src="https://github.com/user-attachments/assets/c9d1daac-f72b-4574-9ce2-6d50889388c8" />
-
-
-#### 3.2. Creación de usuarios
-
-Se crearon dos usuarios para administrar el acceso a MongoDB:
-
-- **adminTransporte:** usuario administrador con el rol `root` sobre la base de datos `admin`.
-- **appTransporte:** usuario de aplicación con permisos de lectura y escritura (`readWrite`) únicamente sobre la base de datos `sistema-transporte-escolar`.
-
-Esta separación permite diferenciar las tareas administrativas de las operaciones habituales de la aplicación y limitar los permisos del usuario de aplicación.
-
-<img width="733" height="871" alt="image" src="https://github.com/user-attachments/assets/1525f99b-32d0-4930-8445-0f6262ed4eb8" />
-<img width="536" height="75" alt="image" src="https://github.com/user-attachments/assets/9e041e10-49d2-46f7-b137-5b1de56cf419" />
-
-
-
-#### 3.3. Configuración de seguridad
-
-Se modificó el archivo `mongod.cfg` para configurar el archivo de clave (`keyFile`) y habilitar la autorización mediante la opción `authorization: enabled`.
-
-El archivo de clave permite la autenticación interna entre los miembros del Replica Set, mientras que la autorización permite controlar el acceso a los recursos de MongoDB según los permisos de cada usuario.
-
-Posteriormente, se verificó la configuración activa y la autenticación de los usuarios creados.
-
-<img width="683" height="820" alt="image" src="https://github.com/user-attachments/assets/42863592-ceba-4327-9508-3796b12bf341" />
-
-
-#### 3.4. Prueba de acceso sin autenticación
-
-Para comprobar la seguridad, se intentó consultar un documento de la colección `alumnos` sin autenticar previamente al usuario.
-
-MongoDB rechazó la operación y devolvió el error `Unauthorized: Command find requires authentication`.
-
-Este resultado demuestra que no es posible realizar esa consulta sin las credenciales correspondientes.
-
-<img width="886" height="501" alt="image" src="https://github.com/user-attachments/assets/353e9d05-f03d-4c3f-8729-b127fd1ffb9f" />
-<img width="886" height="210" alt="image" src="https://github.com/user-attachments/assets/059ddb15-5646-4b3f-8419-42a909ed7fc5" />
-
-
-#### 3.5. Conclusión
-
-Las pruebas permitieron verificar el estado de los miembros del Replica Set, la creación de usuarios con diferentes permisos y la configuración de la autenticación y autorización de MongoDB.
-
-Además, se comprobó que el sistema rechaza las consultas cuando no se proporcionan credenciales válidas, contribuyendo a proteger la información almacenada en la base de datos.
-
-
-
-## 1. Diagrama de Arquitectura
-
-La arquitectura del Sistema de Gestión de Transporte Escolar utiliza Node.js y MongoDB mediante un Replica Set denominado `rs0`, compuesto por dos nodos de datos y un árbitro.
-
-El nodo PRIMARY recibe las operaciones de lectura y escritura, mientras que el nodo SECONDARY mantiene una réplica de los datos. El nodo ARBITER participa en las elecciones para determinar qué nodo asumirá el rol de PRIMARY ante una falla.
-
-**Configuración inicial:**
-
-- **PRIMARY:** puerto `27017`.
-- **SECONDARY:** puerto `27018`.
-- **ARBITER:** puerto `27019`.
-
-El siguiente diagrama representa la arquitectura implementada y la distribución de los roles.
-
-<img width="442" height="720" alt="Captura de pantalla 2026-10-21 222608" src="https://github.com/user-attachments/assets/bff89604-659d-42dc-b8a8-b57ebc91399b" />
-
-
-
-
-## 2. Bitácora del Failover
-
-Se realizó una prueba de alta disponibilidad sobre el Replica Set `rs0`, compuesto por dos nodos de datos y un árbitro.
-
-**Estado inicial:** el nodo `27017` actuaba como PRIMARY, el nodo `27018` como SECONDARY y el nodo `27019` como ARBITER.
-
-**Caída del nodo principal:** se detuvo el proceso correspondiente al nodo `27017` para simular una falla.
-
-**Elección del nuevo principal:** el nodo `27018` asumió el rol de PRIMARY mediante el mecanismo de elección del Replica Set.
-
-**Verificación:** mediante MongoDB Shell se comprobó que `27018` era el nuevo PRIMARY y que `27017` figuraba como SECONDARY.
-
-La prueba permitió observar el mecanismo de elección automática ante la caída del nodo principal.
-
-**Evidencias de la prueba:**
-
-**Estado inicial del Replica Set:**
-
-Se verificó que el nodo `27017` actuaba como PRIMARY, el nodo `27018` como SECONDARY y el nodo `27019` como ARBITER.
-
-<img width="886" height="1021" alt="image" src="https://github.com/user-attachments/assets/d414b7a4-896d-4a5a-86e9-1f030c918e2c" />
-<img width="886" height="1026" alt="image" src="https://github.com/user-attachments/assets/a8c7e2d6-0615-481c-95ab-3b11fdb7c655" />
-
-
-**Ejecución del script de failover:**
-
-Se ejecutó el script `failover.js`, conectado al Replica Set `rs0`, para realizar inserciones cada tres segundos. Esto permitió comprobar el funcionamiento de las inserciones durante la prueba de alta disponibilidad.
-
-<img width="755" height="383" alt="Captura de pantalla 2026-11-12 035634" src="https://github.com/user-attachments/assets/0f067616-56a5-4886-b96a-dc673374dc25" />
-
-
-
-
-**Detención del nodo principal:**
-
-Se detuvo el proceso correspondiente al nodo principal para simular una falla durante la prueba.
-
-<img width="416" height="66" alt="Captura de pantalla 2026-11-12 040808" src="https://github.com/user-attachments/assets/504e58f2-e2cc-437d-8fd7-157fcf3e9e68" />
-
-
-
-**Verificación del nuevo nodo principal:**
-
-Después de la caída del nodo principal, se comprobó que el nodo `27018` asumió el rol de PRIMARY, mientras que el nodo `27017` pasó a ser SECONDARY.
-
-<img width="914" height="907" alt="Captura de pantalla 2026-11-12 040542" src="https://github.com/user-attachments/assets/3706b767-9a71-413c-9416-a787f7d7a6cb" />
-
-
-
-
-## 3. Transacciones ACID
-
-Se seleccionó el registro de pagos mensuales como proceso crítico del Sistema de Gestión de Transporte Escolar, ya que requiere mantener la consistencia entre las colecciones `pagos` y `alumnos`.
-
-**Código de la transacción:**
-
-Se creó el archivo `scripts/transacciones.js` utilizando Node.js y el controlador de MongoDB. El script implementa dos pruebas para demostrar el funcionamiento de las transacciones ACID.
-
-**Transacción exitosa:** se registra un pago y se actualiza el contador de pagos del alumno. Los cambios se confirman mediante `commitTransaction()`.
-
-**Transacción fallida:** se intenta registrar un pago con monto cero, incumpliendo la regla de negocio que establece que el importe debe ser mayor que cero. El error activa `abortTransaction()`, cancelando los cambios realizados durante la transacción.
-
-
-**Código comentado del script:**
+<details>
+<summary>Ver el código completo y comentado de <code>scripts/transacciones.js</code></summary>
 
 ```javascript
 // Script de transacciones ACID: registro de pagos mensuales.
@@ -1103,73 +1273,75 @@ async function ejecutarTransacciones() {
 ejecutarTransacciones();
 ```
 
-**Evidencia de ejecución:**
+</details>
 
+---
 
-La prueba confirmó que el pago válido quedó almacenado y que el pago inválido no se guardó. También se verificó el contador de pagos del alumno.
+## 9. Reporte de seguridad
 
-<img width="777" height="492" alt="Captura de pantalla 2026-10-19 023705" src="https://github.com/user-attachments/assets/627f0427-48be-49d5-b413-7662c11add57" />
+### Configuración
 
+En `config/mongod.conf` se habilitó:
 
+- `security.authorization: enabled`: toda operación exige autenticación.
+- `security.keyFile`: permite que los nodos del Replica Set se autentiquen entre sí.
 
+El `keyFile` **no se incluye en el repositorio** (se genera en cada instalación, ver Sección 5.2).
 
-## 4. Reporte de Securización
+### Usuarios
 
-Se configuró MongoDB para controlar el acceso a la base de datos mediante autenticación y autorización.
+| Usuario | Base donde se crea | Rol | Uso |
+|---|---|---|---|
+| `adminTransporte` | `admin` | `root` | Tareas administrativas. |
+| `appTransporte` | `sistema-transporte-escolar` | `readWrite` sólo sobre `sistema-transporte-escolar` | Aplicación y scripts del proyecto. |
 
-**Configuración de seguridad:** se modificó el archivo `mongod.cfg` para configurar el `keyFile` y habilitar la opción `authorization: enabled`. El archivo de clave permite la autenticación interna entre los miembros del Replica Set.
+Todas las pruebas de este informe se ejecutan con `appTransporte`, no con el administrador.
 
-**Usuarios creados:**
+Las contraseñas se ingresaron con `passwordPrompt()`, por lo que no quedan visibles en pantalla:
 
-- **adminTransporte:** usuario administrador con el rol `root` sobre la base de datos `admin`.
-- **appTransporte:** usuario de aplicación con el rol `readWrite` sobre la base de datos `sistema-transporte-escolar`.
+![Creación de usuarios (1)](docs/img/seguridad-usuarios-1.png)
+![Creación de usuarios (2)](docs/img/seguridad-usuarios-2.png)
 
-La separación de roles permite diferenciar las tareas administrativas de las operaciones habituales de la aplicación.
+### Verificación de la configuración y del Replica Set
 
-**Verificación de seguridad:** se comprobó la configuración activa y la autenticación de los usuarios creados.
+Archivo de configuración con `authorization: enabled` y `keyFile`. Esta captura corresponde a la instalación original del proyecto (servicio de Windows); en el repositorio la misma configuración está en `config/mongod.conf`, con la ruta del `keyFile` relativa a la carpeta del proyecto.
 
-**Prueba de acceso sin autenticación:** se intentó consultar un documento de la colección `alumnos` sin autenticarse previamente. MongoDB rechazó la operación con el error `Unauthorized: Command find requires authentication`.
+![Configuración de seguridad](docs/img/seguridad-configuracion.png)
 
-**Justificación de seguridad:** Los ataques de secuestro de datos a MongoDB se aprovecharon de instalaciones con la configuración por defecto, que no exige usuario ni contraseña. Para evitarlo, en este proyecto se habilitó `authorization: enabled`, por lo que toda operación requiere autenticación. Esto se comprobó al intentar consultar la colección `alumnos` sin credenciales: MongoDB rechazó la consulta con el error `Unauthorized`.
+Con el usuario `adminTransporte` autenticado, se consultó la configuración activa (`authorization: 'enabled'` y `keyFile`) y el estado de los tres miembros del Replica Set (PRIMARY, SECONDARY y ARBITER). También se autenticó `appTransporte`.
 
-Además, se crearon dos usuarios con roles distintos. `adminTransporte` se utiliza para tareas administrativas y `appTransporte` tiene permisos de lectura y escritura únicamente sobre la base `sistema-transporte-escolar`, siguiendo el principio de mínimo privilegio. Por último, el `keyFile` permite que los nodos del Replica Set se autentiquen entre sí.
+![Configuración activa y estado del Replica Set con autenticación](docs/img/seguridad-verificacion-configuracion.png)
+![Estado del Replica Set con seguridad activa](docs/img/seguridad-estado-replicaset.png)
 
-**Evidencias de seguridad:**
+### Prueba de acceso sin autenticación
 
-**Creación de usuarios:**
+Se intentó consultar la colección `alumnos` sin credenciales. MongoDB rechazó la operación con el error `Unauthorized: Command find requires authentication`.
 
-Se crearon los usuarios `adminTransporte` y `appTransporte` con roles diferenciados según sus funciones.
+![Acceso sin autenticación rechazado (Unauthorized)](docs/img/seguridad-acceso-sin-autenticacion.png)
 
-<img width="733" height="871" alt="image" src="https://github.com/user-attachments/assets/42ba28d6-fe8d-486e-97f9-25755312ed24" />
+### Justificación
 
+Los ataques de secuestro de datos a MongoDB se aprovecharon de instalaciones con la configuración por defecto, que no exigen usuario ni contraseña. Con `authorization: enabled`, toda operación requiere autenticación, como se comprobó en la prueba anterior.
 
-**Configuración de seguridad:**
+Se crearon dos usuarios con roles distintos siguiendo el **principio de mínimo privilegio**: la aplicación sólo puede leer y escribir en su base y no puede administrar usuarios ni acceder a otras bases. El `keyFile` evita que un proceso ajeno se una al Replica Set.
 
-Se verificó que MongoDB tuviera habilitadas la autorización y la autenticación interna mediante `keyFile`.
+---
 
-<img width="886" height="501" alt="image" src="https://github.com/user-attachments/assets/e542035f-bfb1-49d6-9a41-a7fc992c88be" />
+## 10. Conclusiones
 
+En este proyecto se diseñó e implementó, sobre MongoDB, el modelo de datos de un sistema de transporte escolar y se lo llevó de una instalación local simple a una configuración resistente a fallos y protegida.
 
-**Verificación del acceso sin autenticación:**
+- **Modelo:** se combinaron documentos embebidos (dirección, horario, licencia) y referencias (alumnos, responsables, pagos) según cómo se consulta y crece cada dato.
+- **Consultas:** se resolvieron necesidades concretas del servicio con filtros exactos, comparaciones, notación de punto, proyecciones y búsquedas en arreglos, además de escrituras con `$set`, `$inc` y una eliminación con filtro verificado.
+- **Alta disponibilidad:** el Replica Set eligió un nuevo PRIMARY en unos 16 segundos y las inserciones continuaron sin pérdida ni duplicación. La contrapartida del esquema con árbitro es que, con un nodo de datos caído, no se puede exigir confirmación por mayoría.
+- **Consistencia:** la transacción garantizó que el pago y el contador del alumno se confirmen o se reviertan juntos.
+- **Seguridad:** con autorización y `keyFile`, el acceso anónimo se rechaza y la aplicación opera con permisos mínimos.
 
-Se comprobó que MongoDB rechazara una consulta a la colección `alumnos` cuando no se proporcionaban credenciales.
+Todo el procedimiento puede reproducirse desde cero siguiendo la Sección 5, con datos de ejemplo cargados desde `scripts/data/`.
 
-<img width="886" height="210" alt="image" src="https://github.com/user-attachments/assets/44adc3e2-045f-48d1-b338-3a6bfad80fcc" />
+### Mejoras posibles
 
-
-**Estado del Replica Set:**
-
-Se verificó el estado de los nodos de datos y del árbitro con la configuración de seguridad activa.
-
-<img width="886" height="177" alt="image" src="https://github.com/user-attachments/assets/88da602a-c85e-427b-a471-b43c5750e8ff" />
-
-
-
-
-## 5. Conclusión
-
-En esta fase se trabajó sobre la alta disponibilidad de MongoDB, la consistencia de las operaciones mediante transacciones y la protección de la base de datos mediante autenticación y autorización.
-
-Las pruebas permitieron comprobar la elección de un nuevo PRIMARY ante la caída del nodo principal, ejecutar transacciones exitosas y fallidas y verificar que MongoDB rechaza consultas realizadas sin autenticación.
-
-De esta manera, se documentaron las medidas de resiliencia, consistencia y seguridad aplicadas al Sistema de Gestión de Transporte Escolar.
+- **Correr cada nodo en una computadora distinta.** Hoy los tres nodos del Replica Set funcionan en la misma máquina. Si esa máquina falla, se caen los tres. En un sistema real, cada nodo estaría en un equipo diferente.
+- **Avisos automáticos de pagos pendientes.** El sistema ya guarda los pagos de cada responsable; se podría enviar un recordatorio cuando una cuota quede sin pagar.
+- **Historial de asistencia de los alumnos.** Una colección nueva que registre qué alumnos viajaron cada día, para tener un registro completo del servicio.
+- **Copias de seguridad y cifrado.** Programar backups periódicos y proteger las conexiones con TLS cuando el sistema deje de ser local.
